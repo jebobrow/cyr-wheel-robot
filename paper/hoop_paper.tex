@@ -1,0 +1,612 @@
+\documentclass[11pt]{article}
+\usepackage[margin=1in]{geometry}
+\usepackage{amsmath,amssymb,graphicx,booktabs,array,tikz,xcolor,caption}
+\usepackage[hidelinks]{hyperref}
+\usetikzlibrary{arrows.meta,calc,decorations.markings}
+\captionsetup{font=small,labelfont=bf}
+\newcommand{\code}[1]{\texttt{#1}}
+\definecolor{cblue}{HTML}{257DE0}\definecolor{corange}{HTML}{F47230}\definecolor{cgray}{HTML}{6B6B6B}
+
+\title{Pumping a Rolling Hoop:\\ Modeling, Control and Simulation of a Small Cyr-Wheel Robot}
+\author{James E. Bobrow$^{*}$ and Claude (Anthropic)}
+\date{\small Draft, December 2026}
+
+\begin{document}
+\maketitle
+{\renewcommand{\thefootnote}{*}\footnotetext{Professor Emeritus, Department of Mechanical and Aerospace
+Engineering, University of California, Irvine.}}
+
+\begin{abstract}
+A Cyr wheel performer keeps a large ring rolling by shifting their weight inside it. This note
+describes a small robot that does the same thing: a 19\,cm (7.5\,in) hoop with a two-joint
+``rider'' whose 100\,g mass is swung by hobby servos. One servo (J1) swings the mass in the plane
+of the hoop, in step with the hoop's rotation; the other (J2) tilts it sideways to steer. We derive
+the planar equations of motion and a closed-form estimate of the power that pumping delivers,
+$\bar P \approx g\,\omega S A\cos(\phi_0-\delta)/(2\sqrt{1+\omega^2\tau^2})$, which says the best
+pump phase equals the servo's own phase lag and that servo bandwidth caps the power. A MuJoCo model
+confirms the optimum phase at four speeds and the power to within $-21\%$ to $+10\%$. A
+proportional--integral loop on pump amplitude holds the spin rate at $10.00\pm0.15$\,rad/s, and a
+lean feedforward plus curvature feedback steers the hoop on circles; the steady-turn balance
+predicted from the centrifugal and gyroscopic moments matches the simulated sideways mass offset to
+within 4\%. We describe the contact model, show how its parameters change the results, and give a
+parts list costing about \$110. Everything here is simulation; the robot has not been built.
+\end{abstract}
+
+%=====================================================================
+\section{Introduction}
+%=====================================================================
+The Cyr wheel is a single large ring, about the performer's height, that an acrobat rides and
+rolls across a stage. The performer has no pedals and no ground contact of their own: every change
+of speed and direction comes from moving their body inside the ring. That makes it a clean example
+of an underactuated rolling system driven by internal motion, the same class as pendulum-driven
+spherical robots and the playground swing.
+
+This note asks how a small robot could do the same thing with two hobby servos, and how much we can
+say about it before building it. The robot (Fig.~\ref{fig:robot}) is a hoop of radius $R=95$\,mm.
+A short bracket is hinged to the rim at joint J1, whose axis is the hoop's own axis, so J1 swings the
+rider in the plane of the hoop. A second hinge J2, on the end of the bracket, tilts an 80\,mm arm
+carrying the 100\,g rider mass out of that plane. J1 pumps energy in; J2 steers.
+
+The note covers:
+\begin{itemize}\itemsep0pt
+\item the planar equations of motion and a closed-form pumping law, checked against simulation
+  (Sections~\ref{sec:model}--\ref{sec:pump});
+\item a speed controller and a turning controller, with an explanation of their measured errors
+  (Section~\ref{sec:control});
+\item the MuJoCo model, its contact model, and how sensitive the results are to the contact
+  parameters (Section~\ref{sec:sim});
+\item proposed hardware with approximate costs (Section~\ref{sec:hw}).
+\end{itemize}
+The simulation code is in the accompanying repository (Section~\ref{sec:files}). All numbers in
+this note come from those scripts.
+
+%=====================================================================
+\section{Related work}
+%=====================================================================
+\paragraph{Rolling disks and hoops.} The rigid rolling disk is a classic nonholonomic system.
+O'Reilly~\cite{oreilly1996} analyzed rolling and sliding disks, including the steady motions and
+their stability; Le Saux, Leine and Glocker~\cite{lesaux2005} added dry friction (rolling and
+torsional resistance) and explained why a spinning coin comes to a sudden stop. Ag\'undez,
+Garc\'{\i}a-Vallejo and Freire~\cite{agundez2024} gave the linear stability of a rolling torus
+analytically, with the thin hoop as a limiting case. Closest to our subject, Vinteler~\cite{vinteler2025}
+derived reduced equations for a toroidal (Cyr) wheel driven by tilt and throttle torques and studied
+how a mass mounted on the wheel changes its steady motion. A hoop with a mass fixed to its rim is the
+``hopping hoop'' problem of Tokieda~\cite{tokieda1997}, revisited by Pritchett~\cite{pritchett1999}
+and treated at length by Theron~\cite{theron2008}, who followed the rolling, skidding and hopping
+regimes. In all of these the mass is fixed; here it is driven.
+
+\paragraph{Robots that roll by moving mass inside.} Pendulum- and mass-driven spherical robots
+shift their center of mass to roll; Bhattacharya and Agrawal~\cite{bhattacharya2000} gave an early
+design and motion-planning study, and Ilin, Moffatt and Vladimirov~\cite{ilin2017} showed
+theoretically and experimentally that a ball driven by an internal rotor can move chaotically. Mao
+et al.~\cite{mao2024} built a ring-shaped robot that rolls by pumping a functional fluid around
+channels in the ring, a fluid version of the mass shift used here. The Gyrover of Brown and
+Xu~\cite{brownxu1997} is a single wheel that steers by leaning, using an internal gyroscope rather
+than a moving mass.
+
+\paragraph{Pumping.} Adding energy by moving a mass in time with an oscillation is how a child pumps
+a swing; Wirkus, Rand and Ruina~\cite{wirkus1998} modeled it and showed which phasing works.
+Seyranian and Belyakov~\cite{seyranian2011} analyzed how a person keeps a hula hoop twirling by
+driving the hoop's contact point in a circle. The pumping law in Section~\ref{sec:pump} is the
+rolling-hoop counterpart: the rider's swing must lead the hoop's rotation by a fixed phase.
+
+\paragraph{Simulation.} We use MuJoCo~\cite{todorov2012}, whose soft, convex contact
+model~\cite{todorov2014} and parameters are described in its documentation~\cite{mujocodoc}.
+
+%=====================================================================
+\section{The robot and its model}\label{sec:model}
+%=====================================================================
+\begin{figure}[t]
+\centering
+\begin{minipage}[b]{0.36\textwidth}\centering
+\includegraphics[width=\linewidth]{fig/hoop_render.png}\\[-1mm]
+{\small (a)}
+\end{minipage}\hfill
+\begin{minipage}[b]{0.62\textwidth}\centering
+\begin{tikzpicture}[scale=0.78,>={Stealth[length=2.2mm]}]
+  \def\R{3}\def\rr{3.18}
+  \coordinate (C) at (0,\rr);
+  \coordinate (P) at (0,0);
+  \draw[cgray!60,line width=0.6pt] (-4.6,0) -- (6.2,0);
+  \draw[line width=3pt,black!80] (C) circle (\R);
+  \coordinate (J) at ($(C)+(-55:\R)$);
+  \draw[dashed,cgray] (J) -- ($(J)+(125:3.47)$);
+  \coordinate (M) at ($(J)+(100:3.47)$);
+  \draw[cblue,line width=2pt] (J) -- (M);
+  \fill[corange] (M) circle (0.28);
+  \fill[black] (J) circle (0.12);
+  \fill[black] (C) circle (0.07);
+  \draw[cgray,thin] (C) -- ++(1.15,0);
+  \draw[->,thin] ($(C)+(0:0.7)$) arc (0:-55:0.7);
+  \node at ($(C)+(-22:1.0)$) {$\phi$};
+  \draw[->,thin] ($(J)+(125:1.0)$) arc (125:100:1.0);
+  \node at ($(J)+(118:1.38)$) {$\theta$};
+  \draw[thin] (C) -- (J);
+  \node at ($(C)!0.45!(J)+(-0.3,-0.3)$) {$R$};
+  \node[right=2pt] at (J) {J1};
+  \node[above right] at (M) {$m$};
+  \node at ($(J)!0.6!(M)+(0.35,0.05)$) {$\ell$};
+  \fill (P) circle (0.08); \node[below left] at (P) {P};
+  \draw[dotted] (P) -- (C);
+  \draw[dotted] (M) -- ($(M|-P)$);
+  \draw[<->,thin] (0,-0.5) -- node[below] {$\tilde x$} ($(M|-P)+(0,-0.5)$);
+  \draw[->,thick] (4.2,0.45) -- (5.8,0.45) node[above,pos=0.5] {$v$};
+  \draw[->,thick] ($(C)+(120:3.55)$) arc (120:65:3.55) node[pos=0.5,above] {$\omega$};
+  \draw[<->,thin] (-3.6,0) -- node[left] {$\rho$} (-3.6,\rr);
+  \draw[->] (-4.2,6.0) -- node[left] {$g$} (-4.2,4.8);
+\end{tikzpicture}\\
+{\small (b)}
+\end{minipage}
+\caption{(a) The MuJoCo model, with J1 swung $15^\circ$ and J2 tilted $12^\circ$. (b) Planar
+coordinates, with $\theta$ exaggerated. The hoop rolls to the right; $\phi$ is the hoop's rotation, measured clockwise from the
+forward horizontal to J1, and $\theta$ is the J1 angle of the arm relative to the hoop. At
+$\theta=0$ the arm points at the hoop's center. $\tilde x$ is how far the mass sits ahead of the
+contact point P. J2 (not shown) tilts the arm out of the page.}
+\label{fig:robot}
+\end{figure}
+
+\begin{table}[t]
+\centering\small
+\caption{Model parameters (from \code{Hoop\_motion6.py}; the speed and turning scripts differ only
+where noted).}\label{tab:params}
+\begin{tabular}{@{}llr@{}}
+\toprule
+Part & Quantity & Value \\
+\midrule
+Hoop & centerline radius $R$ / tube radius $r$ & 95\,mm / 6\,mm \\
+     & rolling radius $\rho=R+r$ & 101\,mm \\
+     & mass $m_h$; axial inertia $I_h=m_hR^2$ & 200\,g; $1.81\times10^{-3}$\,kg\,m$^2$ \\
+Bracket (J1 to J2) & length, mass & 30\,mm, 15\,g \\
+Arm (J2 to rider) & length, mass & 80\,mm, 5\,g \\
+Rider & sphere, mass, distance from J1 & 12\,mm radius, 100\,g, 110\,mm \\
+Whole robot & mass $M$ & 320\,g \\
+Swinging assembly & first moment about J1, $S=\sum m_i\ell_i$ & 0.01158\,kg\,m \\
+                  & first moment about J2, $S_2$ & 0.0082\,kg\,m \\
+Joints & J1, J2 range; damping & $\pm30^\circ$; 0.002\,N\,m\,s/rad \\
+Servos & position gain $k_p$; damping $k_v$ & 10\,N\,m/rad; 1.0 (0.5 in speed/turn scripts) \\
+       & torque limit & 0.88\,N\,m (1.76 in speed/turn scripts) \\
+\bottomrule
+\end{tabular}
+\end{table}
+
+\subsection{Planar equations of motion}
+In the upright, planar case the hoop rolls without slipping, so its center is at $(\rho\phi,\rho)$
+and the configuration is $q=(\phi,\theta)$. Treat the swinging assembly as one body of mass $m$
+whose center of mass is a distance $\ell$ from J1, with inertia $I_a$ about that point. Its center of
+mass is at
+\begin{equation}
+p = \begin{bmatrix}\rho\phi + R\cos\phi - \ell\cos(\phi+\theta)\\
+                   \rho - R\sin\phi + \ell\sin(\phi+\theta)\end{bmatrix},
+\end{equation}
+so its horizontal distance ahead of the contact point is
+\begin{equation}\label{eq:xtilde}
+\tilde x = R\cos\phi - \ell\cos(\phi+\theta).
+\end{equation}
+With $T=\tfrac12(I_h+m_h\rho^2)\dot\phi^2+\tfrac12 m|\dot p|^2+\tfrac12 I_a(\dot\phi+\dot\theta)^2$
+and $V = m g p_z$, Lagrange's equations give
+\begin{equation}\label{eq:eom}
+M(q)\ddot q + c(q,\dot q) + \begin{bmatrix}-m g\,\tilde x\\ m g\ell\cos(\phi+\theta)\end{bmatrix}
+= \begin{bmatrix}0\\ \tau_1\end{bmatrix},
+\end{equation}
+\begin{align}
+M_{11} &= I_h + m_h\rho^2 + I_a + m d^2, \qquad d = |p-\mathrm{P}|,\\
+M_{12} &= I_a + m\ell\,(\ell - R\cos\theta + \rho\sin(\phi+\theta)),\qquad
+M_{22} = I_a + m\ell^2,
+\end{align}
+where $d$ is the distance from the contact point to the rider's center of mass and $c$ holds the
+velocity terms. The first row is the balance of angular momentum about the contact point: the only
+external moment there is gravity, $mg\tilde x$, because the contact force acts at P. This model is
+\code{CyrWheelPump.m}; a three-dimensional Lagrangian model with Euler angles and rolling
+constraints (\code{CyrWheelLagrange.m}) was used for early steady-turn sweeps on a human-sized
+wheel. All results below use the MuJoCo model, which includes the out-of-plane motion, J2, and contact
+compliance and friction.
+
+%=====================================================================
+\section{How pumping adds energy}\label{sec:pump}
+%=====================================================================
+\subsection{The gravity moment}
+Let $p_\phi=\partial T/\partial\dot\phi$, the angular momentum about the contact point. The first row
+of~\eqref{eq:eom} is
+\begin{equation}
+\dot p_\phi = M g\,\tilde x_G + \frac{\partial T}{\partial\phi},
+\end{equation}
+where $\tilde x_G$ is the distance of the whole robot's center of mass ahead of the contact point
+(the hoop's own center of mass is directly above P, so only the swinging parts contribute).
+When the hoop spins at a nearly constant rate $\omega$, the last term oscillates once per
+revolution and is small because the swinging mass sits near the hoop's center. Averaging over a
+revolution and using $E\approx p_\phi^2/(2M_{11})$,
+\begin{equation}\label{eq:power}
+\bar P = \overline{\dot E} \approx \omega\,\overline{\dot p_\phi} \approx M g\,\omega\,\bar{\tilde x}_G .
+\end{equation}
+The hoop speeds up whenever, on average, the mass rides ahead of the contact point. It is the same
+reason a walker leans forward to speed up.
+
+\subsection{The pumped offset}
+For small $\theta$, \eqref{eq:xtilde} summed over the swinging parts gives
+\begin{equation}
+M\tilde x_G \approx (m_sR - S)\cos\phi + S\,\theta\sin\phi ,
+\end{equation}
+with $m_s$ the swinging mass and $S$ its first moment about J1. The first term averages to zero over
+a revolution (and is small anyway: the assembly's center of mass is 1.5\,mm from the hoop's center, so
+this term moves the robot's center of mass by at most 0.6\,mm). The second term is the pump. Command J1 with
+\begin{equation}\label{eq:pumpcmd}
+\theta_{\rm cmd} = A\sin(\phi+\phi_0).
+\end{equation}
+The simulated servo is a position actuator, $\tau_1 = k_p(\theta_{\rm cmd}-\theta) - k_v\dot\theta$.
+Neglecting the arm's inertia, $\theta$ follows the command through a first-order lag with time
+constant $\tau = k_v/k_p$: at the pump frequency $\omega$ the response is
+$\theta = A'\sin(\phi+\phi_0-\delta)$ with
+\begin{equation}
+A' = \frac{A}{\sqrt{1+\omega^2\tau^2}},\qquad \delta = \arctan(\omega\tau).
+\end{equation}
+At 10\,rad/s with $\tau=0.1$\,s this predicts a swing of $\pm10.6^\circ$ for a $15^\circ$ command; the
+simulation gives $\pm10.3^\circ$. Averaging $\theta\sin\phi$ over a revolution,
+\begin{equation}\label{eq:xg}
+\bar{\tilde x}_G = \frac{S A\cos(\phi_0-\delta)}{2M\sqrt{1+\omega^2\tau^2}},
+\qquad
+\bar P = \frac{g\,\omega\,S A\cos(\phi_0-\delta)}{2\sqrt{1+\omega^2\tau^2}} .
+\end{equation}
+Three things follow.
+\begin{enumerate}\itemsep0pt
+\item \textbf{Best phase equals the servo lag}, $\phi_0^\ast=\delta=\arctan(\omega k_v/k_p)$. The
+  command must lead by exactly the amount the servo will lose. On hardware this lag must be
+  measured, not taken from the data sheet.
+\item \textbf{Power grows with amplitude}, linearly for small amplitude.
+\item \textbf{Servo bandwidth caps the power}: as $\omega\tau\to\infty$,
+  $\bar P^\ast\to gSA/(2\tau)$. With the values in Table~\ref{tab:params} this is 149\,mW for a $15^\circ$
+  command.
+\end{enumerate}
+At 10\,rad/s, \eqref{eq:xg} gives $\bar{\tilde x}_G=3.3$\,mm for the whole robot; the simulated
+average over the first 3\,s of pumping is 3.0\,mm. Because the rider is a third of the robot's mass,
+the rider itself rides about 9\,mm ahead of the contact point, as shown in the slow-motion video.
+
+\subsection{Check against simulation}
+Figure~\ref{fig:phase} sweeps the command phase at four spin rates (2\,s runs, $A=15^\circ$,
+\code{hoop\_sweep.py}). The simulated optimum falls on the predicted phase at every speed
+(Table~\ref{tab:pump}). To compare power, the coast-down loss at each speed (pump off) is added back
+to the net gain, assuming the losses do not change with pumping. The prediction is within $-21\%$ to
+$+10\%$; the largest miss is at low speed, probably because the weight of the swinging arm, ignored above,
+disturbs the servo most there.
+
+\begin{figure}[t]
+\centering
+\includegraphics[width=\linewidth]{fig/phase_sweep.pdf}
+\caption{Left: net rate of energy gain versus command phase $\phi_0$ at four spin rates, $A=15^\circ$.
+Ticks at the bottom mark the predicted optimum $\arctan(\omega k_v/k_p)$. Right: net gain versus
+amplitude at 10\,rad/s and $\phi_0=1$\,rad. Below about $4^\circ$ the pump cannot cover the rolling
+losses.}
+\label{fig:phase}
+\end{figure}
+
+\begin{table}[t]
+\centering\small
+\caption{Pumping law versus MuJoCo ($A=15^\circ$, $k_v/k_p=0.1$\,s). Simulated gross power is the
+best net gain plus the coast-down loss at that speed.}\label{tab:pump}
+\begin{tabular}{@{}rrrrrrr@{}}
+\toprule
+$\omega$ & predicted $\phi_0^\ast$ & simulated $\phi_0^\ast$ & predicted $\bar P^\ast$ &
+best net gain & coast loss & simulated gross \\
+(rad/s) & (deg) & (deg, $15^\circ$ grid) & (mW) & (mW) & (mW) & (mW)\\
+\midrule
+5  & 26.6 & 30 & 66.5  & 77.4 & 6.5  & 83.9 \\
+10 & 45.0 & 45 & 105.1 & 90.7 & 25.0 & 115.7 \\
+15 & 56.3 & 60 & 123.7 & 91.9 & 31.7 & 123.6 \\
+20 & 63.4 & 60 & 132.9 & 78.0 & 42.7 & 120.7 \\
+\bottomrule
+\end{tabular}
+\end{table}
+
+\begin{figure}[t]
+\centering
+\includegraphics[width=0.86\linewidth]{fig/pump_on_off.pdf}
+\caption{Top: spin rate with a fixed $15^\circ$ pump at $\phi_0=1$\,rad, and with the servo held at
+zero. Pumping takes the hoop from 9.6 to 24\,rad/s in 15\,s; without it the hoop slows, loses its
+balance near 5.5\,rad/s and falls. Bottom: with pumping, the hoop gains 1.21\,J of energy for 1.96\,J
+of servo work (62\%); the rest is lost in the contact and the joints.}
+\label{fig:onoff}
+\end{figure}
+
+%=====================================================================
+\section{Controllers}\label{sec:control}
+%=====================================================================
+\subsection{Hoop angle}
+The pump law~\eqref{eq:pumpcmd} needs the hoop's rotation angle $\phi$. In simulation it is the
+integral of the hoop's spin rate (\code{Hoop\_motion6.py}) or the spin angle extracted from the
+hoop's orientation quaternion (\code{circleRegulation3.py}). On the robot, an accelerometer on the
+hoop measures the direction of gravity in the hoop's frame, which is $\phi$ directly, corrupted by
+the centripetal acceleration $\omega^2 r$ at the sensor's radius $r$; a gyroscope on the hoop's axis
+measures $\omega$. A complementary filter combines the two.
+
+\subsection{Speed: PI on pump amplitude}
+\code{Hoop\_motionPI.py} adjusts the amplitude of~\eqref{eq:pumpcmd} with a PI law on the spin error
+$e=\omega^\ast-|\omega|$:
+\begin{equation}
+A = \operatorname{sat}_{[0,\,15^\circ]}\!\Big(K_P\,e + K_I\!\int e\,dt\Big),\qquad
+K_P=0.1,\;K_I=0.05,\;\Big|\!\int e\,dt\Big|\le10,
+\end{equation}
+with $\phi_0=1$\,rad and $\omega^\ast=10$\,rad/s. Amplitude cannot go negative, so the loop can add
+energy but only coasts to slow down. Figure~\ref{fig:pi} shows the result. After 10\,s the spin
+rate stays within $9.75$--$10.16$\,rad/s (mean 10.00). The one-per-revolution ripple is the
+gravity moment of the swinging mass, which no amplitude law can remove. The servo's average power
+in steady state is 26.6\,mW, matching the 25\,mW coast-down loss at 10\,rad/s.
+
+\begin{figure}[t]
+\centering
+\includegraphics[width=0.82\linewidth]{fig/pi_speed.pdf}
+\caption{Speed hold at 10\,rad/s (dotted). The amplitude settles to $2.5$--$4.7^\circ$, enough to cover
+the rolling losses.}
+\label{fig:pi}
+\end{figure}
+
+\subsection{Turning: lateral balance and the J2 law}
+\paragraph{Steady-turn balance.} A hoop rolling at speed $v=\omega\rho$ on a circle of radius $R_p$
+must have its center of mass offset toward the inside of the turn by $y_G$. Taking moments about the
+line of travel through the contact point, gravity $Mgy_G$ must balance the centrifugal moment
+$M(v^2/R_p)h$ of the center of mass at height $h$ and the gyroscopic moment $I_a\omega\Omega$ of the
+spinning hoop turning at yaw rate $\Omega=v/R_p$:
+\begin{equation}\label{eq:turn}
+y_G = \frac{v^2}{gR_p}\Big(h + \frac{I_a}{M\rho}\Big).
+\end{equation}
+Here $I_a$ is the axial inertia of everything that spins with the hoop. Table~\ref{tab:turn}
+compares~\eqref{eq:turn} with the offset measured in simulation; they agree within 4\%. The
+gyroscopic term is a little over a third of the total.
+
+\paragraph{Where the offset comes from.} J2 tilts the arm out of the hoop's plane. Because the J2
+axis lies in the hoop's plane, perpendicular to the arm, the tilt moves the rider sideways by
+$\ell_2\sin\theta_2$ whatever the hoop's rotation angle, giving $y_G\approx S_2\sin\theta_2/M$. If
+the hoop stayed vertical, \eqref{eq:turn} would then give
+\begin{equation}\label{eq:ff}
+\sin\theta_2 = \kappa\,\omega^2 C,\qquad
+C = \frac{M\rho^2\,(h+I_a/(M\rho))}{g\,S_2}\approx 0.0065,\qquad \kappa = 1/R_p .
+\end{equation}
+The turning script uses this form as its feedforward, but with $C=0.00279$, found by experiment at
+10\,rad/s. The difference is real: the hoop also leans into the turn, and the lean adds to the offset.
+At 10\,rad/s the hoop leans $2.8^\circ$ and its own mass supplies 37\% of $y_G$; at 15\,rad/s it
+leans $1.7^\circ$ and supplies 16\% (Table~\ref{tab:turn}). So the lean is not set by J2 alone, and
+a constant $C$ cannot be right at all speeds.
+
+\paragraph{Curvature feedback.} \code{circleRegulation3.py} runs the PI speed loop above and, every
+half revolution of the hoop, measures the path curvature $\hat\kappa=\Delta(\text{heading})/\Delta s$
+over that half revolution and sets
+\begin{equation}
+\theta_2 = \operatorname{sat}_{\pm25^\circ}\!\Big(\theta_{2,\rm ff}(\omega,\kappa^\ast) +
+\big(\tfrac{\omega}{\omega_{\rm ref}}\big)^2\big[K_P e_\kappa + K_I\textstyle\sum e_\kappa - K_D\Delta\hat\kappa\big]\Big),
+\end{equation}
+with $e_\kappa=\kappa^\ast-\hat\kappa$, $K_P=10^{-4}$, $K_I=2\times10^{-4}$, $K_D=0$, the sum clipped
+at $\pm15$, and $\omega_{\rm ref}=10$\,rad/s.
+
+\paragraph{Results.} Figure~\ref{fig:circles} and Table~\ref{tab:turn} show 60\,s runs aiming for a
+2\,m circle at three spin rates. At 10\,rad/s, where $C$ was calibrated, the hoop holds 2.03\,m. At
+12 and 15\,rad/s it settles on 2.79 and 3.40\,m. The reason is the feedback gains: with the clipped
+sum, the feedback can add at most about $0.4^\circ$ to J2 at 15\,rad/s, so the turn is set almost
+entirely by the feedforward, and the feedforward under-turns as speed rises because the hoop's lean
+contributes less. A run with a stronger integral drove J2 to its $25^\circ$ limit and reached
+2.58\,m; by~\eqref{eq:turn}, a 2\,m circle at 15\,rad/s needs $y_G\approx19$\,mm, more than the
+robot reached with J2 at its limit. Two fixes follow: raise the feedback gains (the curvature estimate is clean enough), and
+make the arm longer or heavier, or allow more J2 travel, if tight turns at high speed are wanted.
+
+\begin{figure}[t]
+\centering
+\includegraphics[width=\linewidth]{fig/circles.pdf}
+\caption{Turning toward a 2\,m circle. Left: paths over 60\,s. Right: J2 angle.}
+\label{fig:circles}
+\end{figure}
+
+\begin{table}[t]
+\centering\small
+\caption{Steady turns (averages over 30--60\,s). $y_G$: sideways offset of the center of mass from
+the contact point, toward the center of the turn. $^\dagger$With a stronger integral ($K_I=0.005$,
+sum not clipped); J2 sits at its limit.}\label{tab:turn}
+\begin{tabular}{@{}rrrrrrr@{}}
+\toprule
+$\omega$ & path radius & J2 & hoop lean & $y_G$ simulated & $y_G$ from~\eqref{eq:turn} & hoop's share \\
+(rad/s) & (m) & (deg) & (deg) & (mm) & (mm) & (\%) \\
+\midrule
+10 & 2.03 & 7.9  & 2.8 & 8.53  & 8.21  & 37 \\
+12 & 2.79 & 11.7 & 2.1 & 8.83  & 8.60  & 26 \\
+15 & 3.40 & 18.8 & 1.7 & 11.07 & 11.05 & 16 \\
+15$^\dagger$ & 2.58 & 24.9 & 2.2 & 14.58 & 14.53 & 17 \\
+\bottomrule
+\end{tabular}
+\end{table}
+
+%=====================================================================
+\section{The MuJoCo simulation}\label{sec:sim}
+%=====================================================================
+\subsection{Model}
+Each script builds its own MJCF model as a string and writes it to \code{cyr\_wheel.xml}. The hoop
+is a free body whose inertia is given explicitly (Table~\ref{tab:params}); its collision shape is a
+ring of $N=200$ capsules of radius 6\,mm laid end to end along the centerline. The bracket hangs from
+J1 at the rim, and the arm and rider hang from J2 at the bracket's inner end. Only the hoop's
+capsules collide with the floor. The servos are MuJoCo position actuators with gain $k_p$, damping
+$k_v$ and a torque limit (Table~\ref{tab:params}). The torque limit is 5 or 10 times that of an SG90
+micro servo (0.176\,N\,m), not the real value; Section~\ref{sec:hw} sizes the real servos.
+Simulation uses the \code{implicitfast} integrator with a 1\,ms step.
+
+\subsection{Contact model}
+MuJoCo treats contact as a soft constraint solved as a convex optimization at every
+step~\cite{todorov2014,mujocodoc}. The settings, all in the model's \code{<default>} and
+\code{<option>} blocks, are:
+\begin{itemize}\itemsep0pt
+\item \code{condim="4"}: each contact has a normal direction, two tangential friction directions and
+  torsional friction about the normal. Rolling friction is off.
+\item \code{friction="1.0 0.05 0"}: sliding coefficient 1.0, torsional 0.05, rolling 0.
+\item \code{solref="0.002 1"}: the constraint behaves like a critically damped spring--damper with
+  a 2\,ms time constant, which sets how far the ring sinks into the floor and how quickly it
+  recovers. \code{solimp} is left at its default.
+\item \code{noslip\_iterations="3"}: a post-processing pass that removes most of the small tangential
+  creep that soft contacts allow. The mean slip at 10\,rad/s is 1.9\,mm/s, 0.2\% of the rolling
+  speed.
+\end{itemize}
+
+Because the ring is a polygon of straight capsules, the hoop's center dips by
+$R(1-\cos(\pi/N))\approx12\,\mu$m at each joint between capsules, 320 times a second at 10\,rad/s.
+These small repeated impacts are the largest single source of rolling loss in the model.
+
+\subsection{Sensitivity}
+Table~\ref{tab:contact} changes one setting at a time from the baseline (3\,s runs from 10\,rad/s,
+\code{hoop\_contact.py}). The pump-on gain is robust: most settings change it by less than 10\%.
+The pump-off loss is not: it depends on how finely the ring is divided and on any rolling friction.
+The real hoop's loss is therefore the main unknown. A coast-down test on the real floor, filmed from
+the side, would measure it directly: fit the simulated coast-down (Fig.~\ref{fig:onoff}, top) by
+adjusting rolling friction.
+
+\begin{table}[t]
+\centering\small
+\caption{Contact sensitivity: net energy gain (mW) with the servo held still and with a $15^\circ$ pump
+at $\phi_0=1$\,rad, and mean slip speed. Baseline: 200 capsules, \code{solref 0.002 1}, friction
+1.0/0.05/0, 3 noslip iterations, 1\,ms step.}\label{tab:contact}
+\begin{tabular}{@{}lrrr@{}}
+\toprule
+Change from baseline & pump off & pump on & slip (mm/s)\\
+\midrule
+Baseline & $-24.5$ & 90.6 & 1.85 \\
+100 capsules & $-40.9$ & 47.8 & 2.47 \\
+400 capsules & $-16.4$ & 94.8 & 1.49 \\
+\code{solref} time constant 0.005\,s & $-18.3$ & 93.4 & 1.20 \\
+\code{solref} time constant 0.02\,s & $-19.6$ & 82.2 & 4.57 \\
+\code{solref} damping ratio 0.5 & $-18.4$ & 98.2 & 3.50 \\
+Sliding friction 0.5 & $-24.5$ & 91.3 & 2.19 \\
+Torsional friction 0 & $-24.5$ & 90.6 & 1.85 \\
+Rolling friction 0.001 (\code{condim 6}) & $-40.4$ & 59.5 & 5.17 \\
+No noslip iterations & $-24.6$ & 91.0 & 1.75 \\
+Time step 0.5\,ms & $-20.8$ & 88.8 & 0.50 \\
+Servo $k_v=0.5$ (as in the speed and turning scripts) & $-24.1$ & 117.1 & 1.81 \\
+\bottomrule
+\end{tabular}
+\end{table}
+
+\subsection{Simulation runs}
+\begin{itemize}\itemsep0pt
+\item \code{Hoop\_motion6.py}: fixed $15^\circ$ pump (Fig.~\ref{fig:onoff}).
+\item \code{Hoop\_motionPI.py}: PI speed hold at 10\,rad/s (Fig.~\ref{fig:pi}).
+\item \code{circleRegulation3.py}: speed hold plus J2 turning toward a circle (Fig.~\ref{fig:circles}).
+\item \code{analysis/}: headless runner that records every time step, the phase and amplitude sweep,
+  the contact sensitivity runs, the steady-turn check and the figure script.
+\end{itemize}
+
+%=====================================================================
+\section{Proposed hardware}\label{sec:hw}
+%=====================================================================
+\paragraph{Servo torque and speed.} The simulated J1 torque during hard pumping ($15^\circ$ command)
+has a 95th percentile of 0.29\,N\,m (3.0\,kg\,cm); holding speed needs 0.16\,N\,m (95th percentile) and
+turning adds little at J1. J2 torque in turns stays below 0.05\,N\,m (95th percentile). An SG90
+(0.18\,N\,m stall) is marginal; a metal-gear micro servo of about 3\,kg\,cm, such as the MG92B
+(3.1\,kg\,cm at 4.8\,V, 3.5 at 6\,V, 14\,g, 0.08\,s/$60^\circ$ at 6\,V), covers the demand. The fastest J1
+motion in simulation is $143^\circ$/s, well inside that servo's speed. A hobby servo's own internal
+loop sets the lag $\delta$ in~\eqref{eq:xg}; it should be measured on the bench at 1--3\,Hz before
+choosing $\phi_0$.
+
+\paragraph{Sensing.} The hoop spins at up to about 25\,rad/s ($1430^\circ$/s), so the gyroscope needs
+its $\pm2000^\circ$/s range. A sensor 90\,mm from the center sees up to $\omega^2r\approx5.7\,g$ of
+centripetal acceleration, so the accelerometer needs $\pm8\,g$ or $\pm16\,g$. The LSM6DSOX covers both.
+
+\paragraph{Mass budget.} The rider mass should be the battery and electronics, not dead weight. A 2S
+300\,mAh LiPo (about 16\,g), the controller, receiver and regulator make roughly 30\,g; brass weights
+make up the rest of the 100\,g.
+
+\paragraph{Cost.} Table~\ref{tab:bom} lists approximate US prices in December 2026 for single
+quantities. Items marked ``est.'' are estimates, not quotes. A radio transmitter and a LiPo charger
+are not included.
+
+\begin{table}[t]
+\centering\small
+\caption{Proposed parts and approximate cost.}\label{tab:bom}
+\begin{tabular}{@{}p{4.6cm}p{6.6cm}r@{}}
+\toprule
+Item & Choice and reason & Approx.\ cost \\
+\midrule
+Controller & Seeed XIAO RP2040 (20$\times$17.5\,mm), already set up for first tests & \$7 \\
+IMU & Adafruit LSM6DSOX breakout: gyro to $\pm2000^\circ$/s, accel to $\pm16\,g$ & \$12 \\
+Radio receiver & RadioMaster RP1 ExpressLRS (2.2\,g); CRSF parser already written & \$19 \\
+Servos (2) & TowerPro MG92B metal-gear micro, 3.1--3.5\,kg\,cm & \$24 \\
+Battery & 2S 300\,mAh LiPo, part of the rider mass & \$10 (est.) \\
+Regulator & 5--6\,V step-down for servos and logic (e.g., Pololu D24V22F5, \$27; generic \$5) & \$10 (est.) \\
+Hoop & 19\,cm (7.5\,in) ring of about 200\,g, e.g., bent aluminum or steel tube with a rubber tread & \$15 (est.) \\
+Bracket, arm, weights, hardware & 3D-printed bracket and arm, brass weights, screws, wire & \$10 (est.) \\
+\midrule
+\textbf{Total} & & \textbf{about \$110} \\
+\bottomrule
+\end{tabular}
+\end{table}
+
+\paragraph{Run time.} The servos' mechanical output is only about 0.1\,W, but hobby servos draw
+current just holding position. Allowing 1.5--3\,W for the whole robot, a 2.2\,Wh battery would last
+roughly 45--90 minutes. This is an estimate, not a measurement.
+
+%=====================================================================
+\section{Limitations and next steps}
+%=====================================================================
+\begin{itemize}\itemsep0pt
+\item \textbf{No hardware yet.} Every number here is from simulation.
+\item \textbf{Servo model.} The simulated servo is an ideal spring--damper with a torque limit. A
+  real hobby servo has a deadband, a speed limit and its own lag, all of which move the best pump
+  phase.
+\item \textbf{Rolling loss is uncertain} (Table~\ref{tab:contact}); a coast-down test will fix it.
+\item \textbf{Turning gains are too low} to remove the steady error at speeds away from the
+  calibration speed, and the arm cannot reach a 2\,m circle at 15\,rad/s.
+\item \textbf{Starting.} All runs start already rolling at 10 or 15\,rad/s. Starting from rest,
+  and recovering from a stall below about 5.5\,rad/s, are not yet addressed.
+\item \textbf{Wheel-angle estimate.} The simulation uses the true hoop angle; the IMU estimate in
+  Section~\ref{sec:control} still has to be built and tested.
+\end{itemize}
+
+%=====================================================================
+\section{Files}\label{sec:files}
+%=====================================================================
+\sloppy
+The repository holds the three simulation scripts listed in Section~\ref{sec:sim}, the MATLAB models
+(\code{CyrWheelPump.m}, \code{CyrWheelLagrange.m} and their helpers), the analysis scripts used for
+every table and figure in this note, and the first hardware test code (ExpressLRS CRSF parser and an
+RP2040 board test). The scripts need Python 3 with \code{mujoco} and \code{numpy}; the viewer scripts
+open MuJoCo's interactive window, and \code{analysis/headless.py} runs them without a display.
+
+\section*{Author contributions}
+J.~E. Bobrow designed the robot, built the MuJoCo and MATLAB models, and directed this work. Claude
+Opus~5.5 (Anthropic), an AI model, wrote the text and the analysis scripts, ran the simulations
+behind the tables and figures, and checked every reference against the publisher's or archive's
+record. J.~E. Bobrow reviewed the paper and takes responsibility for its content.
+
+\begin{thebibliography}{99}\small
+\bibitem{oreilly1996} O.~M. O'Reilly, ``The dynamics of rolling disks and sliding disks,''
+  \emph{Nonlinear Dynamics}, vol.~10, no.~3, pp.~287--305, 1996, doi:10.1007/BF00045108.
+\bibitem{lesaux2005} C.~Le~Saux, R.~I. Leine, and C.~Glocker, ``Dynamics of a rolling disk in the
+  presence of dry friction,'' \emph{J. Nonlinear Science}, vol.~15, no.~1, pp.~27--61, 2005,
+  doi:10.1007/s00332-004-0655-4.
+\bibitem{agundez2024} A.~G. Ag\'undez, D.~Garc\'{\i}a-Vallejo, and E.~Freire, ``Analytical and numerical
+  stability analysis of a toroidal wheel with nonholonomic constraints,'' \emph{Nonlinear Dynamics},
+  vol.~112, no.~4, pp.~2453--2476, 2024, doi:10.1007/s11071-023-09178-z.
+\bibitem{vinteler2025} E.~Vinteler, ``The toroidal wheel dynamics,'' \emph{Romanian Journal of
+  Physics}, vol.~70, art.~105, 2025, doi:10.59277/RomJPhys.2025.70.105.
+\bibitem{tokieda1997} T.~F. Tokieda, ``The hopping hoop,'' \emph{American Mathematical Monthly},
+  vol.~104, pp.~152--154, 1997.
+\bibitem{pritchett1999} T.~Pritchett, ``The hopping hoop revisited,'' \emph{American Mathematical
+  Monthly}, vol.~106, no.~7, pp.~609--617, 1999.
+\bibitem{theron2008} W.~F.~D. Theron, ``Analysis of the rolling motion of loaded hoops,'' Ph.D.
+  dissertation, Stellenbosch University, 2008.
+\bibitem{bhattacharya2000} S.~Bhattacharya and S.~K. Agrawal, ``Spherical rolling robot: A design and
+  motion planning studies,'' \emph{IEEE Trans. Robotics and Automation}, vol.~16, no.~6,
+  pp.~835--839, 2000, doi:10.1109/70.897794.
+\bibitem{ilin2017} K.~I. Ilin, H.~K. Moffatt, and V.~A. Vladimirov, ``Dynamics of a rolling robot,''
+  \emph{Proc. National Academy of Sciences}, vol.~114, pp.~12858--12863, 2017,
+  doi:10.1073/pnas.1713685114.
+\bibitem{mao2024} Z.~Mao, X.~Bai, Y.~Peng, and Y.~Shen, ``Design, modeling, and characteristics of
+  ring-shaped robot actuated by functional fluid,'' arXiv:2406.08135, 2024.
+\bibitem{brownxu1997} H.~B. Brown, Jr. and Y.~Xu, ``A single wheel, gyroscopically stabilized robot,''
+  \emph{IEEE Robotics and Automation Magazine}, vol.~4, no.~3, pp.~39--44, 1997,
+  doi:10.1109/100.618022.
+\bibitem{wirkus1998} S.~Wirkus, R.~Rand, and A.~Ruina, ``How to pump a swing,'' \emph{College
+  Mathematics Journal}, vol.~29, pp.~266--275, 1998.
+\bibitem{seyranian2011} A.~P. Seyranian and A.~O. Belyakov, ``How to twirl a hula hoop,''
+  \emph{American Journal of Physics}, vol.~79, no.~7, pp.~712--721, 2011.
+\bibitem{todorov2012} E.~Todorov, T.~Erez, and Y.~Tassa, ``MuJoCo: A physics engine for model-based
+  control,'' in \emph{Proc. IEEE/RSJ Int. Conf. Intelligent Robots and Systems (IROS)}, 2012,
+  pp.~5026--5033, doi:10.1109/IROS.2012.6386109.
+\bibitem{todorov2014} E.~Todorov, ``Convex and analytically-invertible dynamics with contacts and
+  constraints: Theory and implementation in MuJoCo,'' in \emph{Proc. IEEE Int. Conf. Robotics and
+  Automation (ICRA)}, 2014, pp.~6054--6061, doi:10.1109/ICRA.2014.6907751.
+\bibitem{mujocodoc} MuJoCo documentation, ``Computation'' and ``XML Reference'' chapters (contact
+  parameters \code{solref}, \code{solimp}, \code{condim}, \code{noslip\_iterations}),
+  \url{https://mujoco.readthedocs.io}.
+\end{thebibliography}
+\end{document}
