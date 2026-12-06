@@ -7,7 +7,8 @@ and a paper that explains how it all works.
 
 ![Simulated hoop pumping itself along](media/hoop_pump.gif)
 
-**Video:** *(YouTube link to be added)*
+**Video:** [Self-pumping hoop robot on YouTube](https://youtu.be/xdCvwkgjL0A) (40 s, with a slow-motion
+section showing how the pumping works)  
 **Paper:** [paper/hoop_paper.pdf](paper/hoop_paper.pdf), *Pumping a Rolling Hoop: Modeling, Control and
 Simulation of a Small Cyr-Wheel Robot* (draft, December 2026)
 
